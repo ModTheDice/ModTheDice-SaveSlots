@@ -2,7 +2,7 @@
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\DICEOMANCER",
     [string]$BepInExDir = "",
     [string]$ModTheDiceCoreDll = "",
-    [string]$Version = "0.1.0",
+    [string]$Version = "0.2.1",
     [string]$Configuration = "Release"
 )
 
