@@ -67,7 +67,7 @@ jobs:
           Expand-Archive -Path $bepZip -DestinationPath $refRoot -Force
 
           # Download latest ModTheDice-Payload.zip for ModTheDice.Core.dll
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/nonfriedchips/ModTheDice/releases/latest" -Headers @{ "User-Agent" = "ModTheDice-CI" }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ModTheDice/ModTheDice/releases/latest" -Headers @{ "User-Agent" = "ModTheDice-CI" }
           $asset = $rel.assets | Where-Object { $_.name -like "*Payload*.zip" } | Select-Object -First 1
           $payZip = Join-Path $env:RUNNER_TEMP "payload.zip"
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $payZip
