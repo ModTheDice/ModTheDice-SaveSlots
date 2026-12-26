@@ -15,7 +15,7 @@
   <PropertyGroup>
     <AssemblyName>SaveSlots</AssemblyName>
     <RootNamespace>SaveSlots</RootNamespace>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
   </PropertyGroup>
 

@@ -2,7 +2,7 @@
   "id": "SaveSlots",
   "name": "Multi-Save Slots (3 Profiles)",
   "author": "ModTheDice",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Adds 3 independent Slay-the-Spire-style save slots with a native D12 Main Menu switcher, native delete confirmation dialog, and automatic fallback slot switching.",
   "has_dll": true,
   "entry_dll": "SaveSlots.dll",

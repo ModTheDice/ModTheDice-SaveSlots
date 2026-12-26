@@ -223,32 +223,43 @@ namespace SaveSlots
 
         public static void ReloadCareerAndMainMenu(MainMenu? mainMenu = null)
         {
-            try
-            {
-                var slm = SaveLoadManager.Instance;
-                var cm = CareerManager.Instance;
+            var slm = SaveLoadManager.Instance;
+            var cm = CareerManager.Instance;
 
-                if (slm != null && cm != null)
+            // 1. Reload CareerManager data safely (guarding against RelicManager being absent/destroyed in Main Menu)
+            if (slm != null && cm != null)
+            {
+                try
                 {
                     var careerInfo = slm.LoadCareerInfo();
                     if (careerInfo != null)
                     {
-                        cm.DeserializeCareerInformation(careerInfo);
+                        cm.currentCareerInformation = careerInfo;
+                        try { cm.DeserializeCareerInformation(careerInfo); } catch { }
                     }
                     else
                     {
-                        cm.DeleteCurrentCareerSaveAndCreateNew();
+                        try { cm.DeleteCurrentCareerSaveAndCreateNew(); } catch { }
                     }
 
                     var stats = slm.LoadCareerStatistics();
                     if (stats != null)
                     {
-                        cm.DeserializeCareerStatisticsPackage(stats);
+                        cm.careerStatisticsPackage = stats;
+                        try { cm.DeserializeCareerStatisticsPackage(stats); } catch { }
                     }
 
-                    cm.RefreshCareerInformationForInitialize();
+                    try { cm.RefreshCareerInformationForInitialize(); } catch { }
                 }
+                catch (Exception ex)
+                {
+                    _ctx?.Log.Warn($"Non-fatal CareerManager refresh warning in Main Menu: {ex.Message}");
+                }
+            }
 
+            // 2. Always refresh MainMenu buttons so 'Continue' accurately reflects the newly selected slot
+            try
+            {
                 var menu = mainMenu ?? UnityEngine.Object.FindObjectOfType<MainMenu>();
                 if (menu != null)
                 {
@@ -276,7 +287,7 @@ namespace SaveSlots
             }
             catch (Exception ex)
             {
-                _ctx?.Log.Error(ex, "Error reloading CareerManager / MainMenu after save slot switch");
+                _ctx?.Log.Error(ex, "Error refreshing MainMenu after save slot switch");
             }
         }
 
