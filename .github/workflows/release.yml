@@ -1,4 +1,4 @@
-﻿name: Validate & Release SaveSlots
+name: Validate & Release SaveSlots
 
 on:
   push:
@@ -27,7 +27,7 @@ jobs:
           files = glob.glob("src/**/*.json", recursive=True)
           assert files, "No JSON files found"
           for f in sorted(files):
-              with open(f, "r", encoding="utf-8") as fh:
+              with open(f, "r", encoding="utf-8-sig") as fh:
                   data = json.load(fh)
               if f.endswith("mod_manifest.json"):
                   for k in ("id", "name", "version"):
