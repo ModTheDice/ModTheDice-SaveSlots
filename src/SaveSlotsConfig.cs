@@ -34,8 +34,8 @@ namespace SaveSlots
         public string Slot3Name { get; set; } = "存档 3";
 
         [ConfigToggle(
-            "主菜单左上角显示存档切换横幅",
-            Description = "仿照《杀戮尖塔》在主菜单左上角显示当前存档名片，点击即可快速切换 3 个存档槽位。",
+            "主菜单左上角显示存档骰子图标",
+            Description = "在主菜单左上角显示原版 D12 骰子图标，点击即可快速切换 3 个存档槽位。",
             Order = 5)]
         public bool ShowMainMenuBanner { get; set; } = true;
 

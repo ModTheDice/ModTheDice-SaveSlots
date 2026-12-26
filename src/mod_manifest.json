@@ -1,16 +1,16 @@
 {
-    "id":  "SaveSlots",
-    "name":  "Multi-Save Slots (3 Profiles)",
-    "author":  "ModTheDice",
-    "version":  "0.1.0",
-    "description":  "Adds 3 independent Slay-the-Spire-style save slots with a DICEOMANCER-styled Main Menu profile switcher, rename \u0026 clear support, and seamless Modded/Vanilla profile isolation.",
-    "has_dll":  true,
-    "entry_dll":  "SaveSlots.dll",
-    "affects_gameplay":  false,
-    "dependencies":  [
-                         {
-                             "id":  "ModTheDice.Core",
-                             "min_version":  "0.1.0"
-                         }
-                     ]
+  "id": "SaveSlots",
+  "name": "Multi-Save Slots (3 Profiles)",
+  "author": "ModTheDice",
+  "version": "0.2.0",
+  "description": "Adds 3 independent Slay-the-Spire-style save slots with a native D12 Main Menu switcher, native delete confirmation dialog, and automatic fallback slot switching.",
+  "has_dll": true,
+  "entry_dll": "SaveSlots.dll",
+  "affects_gameplay": false,
+  "dependencies": [
+    {
+      "id": "ModTheDice.Core",
+      "min_version": "0.1.0"
+    }
+  ]
 }

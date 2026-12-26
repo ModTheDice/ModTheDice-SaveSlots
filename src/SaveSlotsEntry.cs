@@ -30,7 +30,7 @@ namespace SaveSlots
 
             ConsoleCommands.RegisterCommand(
                 "saveslot",
-                "saveslot [open|close|list|switch <1|2|3>|rename <1|2|3> <name>]",
+                "saveslot [open|close|list|switch <1|2|3>|rename <1|2|3> <name>|confirm_delete <1|2|3>]",
                 "Manage and switch between the 3 independent save slots.",
                 HandleCommand,
                 CompleteCommand);
@@ -75,8 +75,13 @@ namespace SaveSlots
                     Config.Save();
                     Config.NotifyChanged();
                     return $"Renamed Slot {rSlot} -> '{Config.GetSlotName(rSlot)}'";
+                case "confirm_delete":
+                    if (args.Length < 2 || !int.TryParse(args[1], out int dSlot) || dSlot < 1 || dSlot > 3)
+                        return "Usage: saveslot confirm_delete <1|2|3>";
+                    UI.OpenDeleteConfirm(dSlot);
+                    return $"Opened delete confirmation modal for Slot {dSlot}";
                 default:
-                    return "Usage: saveslot [open|close|list|switch <1|2|3>|rename <1|2|3> <name>]";
+                    return "Usage: saveslot [open|close|list|switch <1|2|3>|rename <1|2|3> <name>|confirm_delete <1|2|3>]";
             }
         }
 

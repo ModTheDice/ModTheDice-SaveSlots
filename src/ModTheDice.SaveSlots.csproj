@@ -15,7 +15,7 @@
   <PropertyGroup>
     <AssemblyName>SaveSlots</AssemblyName>
     <RootNamespace>SaveSlots</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
   </PropertyGroup>
 
@@ -29,6 +29,7 @@
     <Reference Include="$(BepInExDir)\BepInEx.dll" Private="false" />
     <Reference Include="$(BepInExDir)\0Harmony.dll" Private="false" />
     <Reference Include="$(ManagedDir)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(ManagedDir)\Sirenix.Serialization.dll" Private="false" />
     <Reference Include="$(ManagedDir)\Unity.TextMeshPro.dll" Private="false" />
     <Reference Include="$(ManagedDir)\Unity.Localization.dll" Private="false" />
     <Reference Include="$(ManagedDir)\UnityEngine.dll" Private="false" />

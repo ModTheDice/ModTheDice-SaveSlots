@@ -185,8 +185,28 @@ namespace SaveSlots
                     }
                 }
 
-                if ((_config?.ActiveSlot ?? 1) == targetSlot)
+                int activeSlot = _config?.ActiveSlot ?? 1;
+                if (activeSlot == targetSlot)
                 {
+                    // Auto-switch back to another existing non-empty save slot;
+                    // if this was the last remaining save, stay on the current slot without switching.
+                    int fallbackSlot = -1;
+                    for (int s = 1; s <= 3; s++)
+                    {
+                        if (s == targetSlot) continue;
+                        if (InspectSlot(s).HasCareerProgress)
+                        {
+                            fallbackSlot = s;
+                            break;
+                        }
+                    }
+
+                    if (fallbackSlot != -1)
+                    {
+                        _ctx?.Log.Info($"Cleared active slot {targetSlot}; auto-switching to existing save in Slot {fallbackSlot}.");
+                        return SwitchSlot(fallbackSlot, mainMenu);
+                    }
+
                     ReloadCareerAndMainMenu(mainMenu);
                 }
 

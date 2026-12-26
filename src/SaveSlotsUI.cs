@@ -1,30 +1,46 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using DiceUtilities;
 using HarmonyLib;
 using ModTheDice.Hooks;
 using ModTheDice.Modding;
 using TMPro;
+using UI;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.Localization;
 using UnityEngine.Localization.Settings;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
+using Utilities;
 
 namespace SaveSlots
 {
+    internal sealed class IconHoverScale : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
+    {
+        public float HoverScale = 1.09f;
+
+        public void OnPointerEnter(PointerEventData eventData) => transform.localScale = Vector3.one * HoverScale;
+        public void OnPointerExit(PointerEventData eventData) => transform.localScale = Vector3.one;
+    }
+
     /// <summary>
-    /// Slay-the-Spire-inspired 3-Save-Slot switcher rendered in DICEOMANCER's native
-    /// storybook parchment + vivid tangerine-orange card style.
-    /// - Top-left Main Menu profile banner (auto-hides in Settings and outside Main Menu)
-    /// - 3-slot modal selector with active indicator, inline rename, metadata summary, and 2-step delete
+    /// Slay-the-Spire-inspired 3-Save-Slot switcher rendered in DICEOMANCER's native art style:
+    /// - Main Menu: single native D12 icon in the top-left showing active slot number (1 / 2 / 3)
+    /// - Selector Modal: clean 3-slot list using native D12 artwork, only "Empty" badge when empty, strictly aligned buttons
+    /// - Delete Confirmation: clones DICEOMANCER's native "Reset Tutorial / Abandon Run" dialog UI directly from MainMenu
     /// </summary>
     public sealed class SaveSlotsUI : MonoBehaviour
     {
         private static readonly FieldInfo? OptionMenuField = AccessTools.Field(typeof(MainMenu), "optionMenu");
+        private static readonly FieldInfo? AbandonPanelField = AccessTools.Field(typeof(MainMenu), "abandonRunAndStartNewGamePanel");
+        private static readonly FieldInfo? NewGamePanelField = AccessTools.Field(typeof(MainMenu), "newGamePanel");
+        private static readonly FieldInfo? AbandonConfirmBtnField = AccessTools.Field(typeof(AbandonRunPanel), "confirmButton");
+        private static readonly FieldInfo? AbandonTextField = AccessTools.Field(typeof(AbandonRunPanel), "abandonRunText");
 
-        // DICEOMANCER Settings-inspired Storybook Palette
+        // DICEOMANCER Storybook Palette
         private static readonly Color InkDark = Hex("#2E221C");
         private static readonly Color InkMedium = Hex("#524136");
         private static readonly Color InkMuted = Hex("#7A6759");
@@ -38,44 +54,43 @@ namespace SaveSlots
         private static readonly Color CreamText = Hex("#FFFDF5");
         private static readonly Color SageGreen = Hex("#4B8857");
         private static readonly Color SageHover = Hex("#5C9E69");
-        private static readonly Color TealPill = Hex("#4A7D8B");
         private static readonly Color CrimsonBtn = Hex("#C24B3E");
         private static readonly Color CrimsonHover = Hex("#D65E51");
         private static readonly Color NeutralBtn = Hex("#E5D8BA");
         private static readonly Color NeutralHover = Hex("#F0E5CB");
-        private static readonly Color[] SlotColors = { Hex("#EE7B18"), Hex("#4E82B4"), Hex("#A873B0") };
 
         private ModContext _ctx = null!;
         private SaveSlotsConfig _config = null!;
 
         private Canvas? _canvas;
-        private GameObject? _bannerObj;
-        private TextMeshProUGUI? _bannerSlotNum;
-        private Image? _bannerMedallionBg;
-        private TextMeshProUGUI? _bannerNameText;
-        private TextMeshProUGUI? _bannerSubText;
+        private GameObject? _mainMenuIconObj;
+        private Image? _mainMenuDiceImage;
+        private TextMeshProUGUI? _mainMenuDiceNumber;
 
         private GameObject? _modalRoot;
         private RectTransform? _slotsContainer;
-        private TextMeshProUGUI? _footerText;
 
+        // Native cloned delete confirmation popup (mirrors "重置教程" / AbandonRunPanel)
+        private GameObject? _confirmDialogObj;
+        private TextMeshProUGUI? _confirmDialogText;
+        private Button? _confirmDialogConfirmBtn;
+        private int _pendingDeleteSlot = -1;
+
+        // Sprites & Font
+        private Sprite? _nativeD12Sprite;
+        private readonly Sprite?[] _nativeD12NumberedSprites = new Sprite?[4]; // index 1..3 if pre-numbered exist
         private Sprite? _panelSprite;
         private Sprite? _orangeCardSprite;
         private Sprite? _cardSprite;
         private Sprite? _bannerHeaderSprite;
         private Sprite? _pillSprite;
         private Sprite? _inputSprite;
-        private Sprite? _hexSprite;
         private TMP_FontAsset? _font;
 
         private MainMenu? _currentMainMenu;
         private Transform? _currentOptionMenu;
         private bool _modalOpen;
         private int _renamingSlot = -1;
-        private int _confirmDeleteSlot = -1;
-        private float _confirmDeleteExpire;
-        private string? _toastText;
-        private float _toastExpire;
 
         public bool IsModalOpen => _modalOpen;
 
@@ -112,8 +127,9 @@ namespace SaveSlots
             {
                 Destroy(_canvas.gameObject);
                 _canvas = null;
-                _bannerObj = null;
+                _mainMenuIconObj = null;
                 _modalRoot = null;
+                _confirmDialogObj = null;
                 if (_currentMainMenu != null)
                 {
                     EnsureCanvasBuilt();
@@ -129,8 +145,9 @@ namespace SaveSlots
             {
                 _currentMainMenu = null;
                 _currentOptionMenu = null;
+                CloseDeleteConfirm();
                 CloseModal();
-                if (_bannerObj != null) _bannerObj.SetActive(false);
+                if (_mainMenuIconObj != null) _mainMenuIconObj.SetActive(false);
             }
         }
 
@@ -139,46 +156,42 @@ namespace SaveSlots
             _currentMainMenu = menu;
             _currentOptionMenu = OptionMenuField?.GetValue(menu) as Transform;
             DiscoverFont(menu);
+            DiscoverNativeD12Sprites();
             EnsureCanvasBuilt();
             RefreshAll();
         }
 
         private void Update()
         {
-            if (_toastText != null && Time.unscaledTime >= _toastExpire)
-            {
-                _toastText = null;
-                UpdateFooterText();
-            }
-
-            if (_confirmDeleteSlot != -1 && Time.unscaledTime >= _confirmDeleteExpire)
-            {
-                _confirmDeleteSlot = -1;
-                if (_modalOpen) RebuildSlotCards();
-            }
-
-            // Auto-hide top-left banner when Settings panel is open or outside Main Menu
-            if (_bannerObj != null)
+            // Auto-hide Main Menu d12 icon when Settings panel is open or outside Main Menu
+            if (_mainMenuIconObj != null)
             {
                 bool onMainMenu = _currentMainMenu != null && _currentMainMenu.gameObject.activeInHierarchy;
                 bool optionOpen = _currentOptionMenu != null && _currentOptionMenu.gameObject.activeInHierarchy;
                 bool shouldShow = onMainMenu && !optionOpen && _config.ShowMainMenuBanner;
-                if (_bannerObj.activeSelf != shouldShow)
+                if (_mainMenuIconObj.activeSelf != shouldShow)
                 {
-                    _bannerObj.SetActive(shouldShow);
+                    _mainMenuIconObj.SetActive(shouldShow);
                 }
             }
 
-            if (_modalOpen && Input.GetKeyDown(KeyCode.Escape))
+            if (Input.GetKeyDown(KeyCode.Escape))
             {
-                if (_renamingSlot != -1)
+                if (_confirmDialogObj != null && _confirmDialogObj.activeSelf)
                 {
-                    _renamingSlot = -1;
-                    RebuildSlotCards();
+                    CloseDeleteConfirm();
                 }
-                else
+                else if (_modalOpen)
                 {
-                    CloseModal();
+                    if (_renamingSlot != -1)
+                    {
+                        _renamingSlot = -1;
+                        RebuildSlotCards();
+                    }
+                    else
+                    {
+                        CloseModal();
+                    }
                 }
             }
         }
@@ -187,9 +200,9 @@ namespace SaveSlots
         {
             SaveSlotsI18n.RefreshFromGameLocale();
             DiscoverFont(_currentMainMenu);
+            DiscoverNativeD12Sprites();
             EnsureCanvasBuilt();
             _renamingSlot = -1;
-            _confirmDeleteSlot = -1;
             _modalOpen = true;
             if (_modalRoot != null) _modalRoot.SetActive(true);
             RefreshAll();
@@ -197,35 +210,97 @@ namespace SaveSlots
 
         public void CloseModal()
         {
+            CloseDeleteConfirm();
             _modalOpen = false;
             _renamingSlot = -1;
-            _confirmDeleteSlot = -1;
             if (_modalRoot != null) _modalRoot.SetActive(false);
+        }
+
+        public void OpenDeleteConfirm(int slotIndex)
+        {
+            int clamped = Mathf.Clamp(slotIndex, 1, 3);
+            EnsureCanvasBuilt();
+            EnsureConfirmDialogBuilt();
+
+            _pendingDeleteSlot = clamped;
+            string slotName = _config.GetSlotName(clamped);
+
+            if (_confirmDialogText != null)
+            {
+                _confirmDialogText.text = SaveSlotsI18n.T("delete_confirm_prompt", slotName);
+            }
+
+            if (_confirmDialogObj != null)
+            {
+                _confirmDialogObj.transform.SetAsLastSibling();
+                _confirmDialogObj.SetActive(true);
+            }
+        }
+
+        public void CloseDeleteConfirm()
+        {
+            _pendingDeleteSlot = -1;
+            if (_confirmDialogObj != null)
+            {
+                _confirmDialogObj.SetActive(false);
+            }
+        }
+
+        private void ExecutePendingDelete()
+        {
+            int slotToDelete = _pendingDeleteSlot;
+            CloseDeleteConfirm();
+            if (slotToDelete >= 1 && slotToDelete <= 3)
+            {
+                SaveSlotService.ClearSlot(slotToDelete, _currentMainMenu);
+                RefreshAll();
+            }
         }
 
         private void RefreshAll()
         {
-            RefreshBanner();
+            RefreshMainMenuDiceIcon();
             if (_modalOpen)
             {
                 RebuildSlotCards();
-                UpdateFooterText();
             }
         }
 
-        private void RefreshBanner()
+        private void RefreshMainMenuDiceIcon()
         {
-            if (_bannerObj == null || _config == null) return;
+            if (_mainMenuDiceImage == null || _config == null) return;
             int slot = Mathf.Clamp(_config.ActiveSlot, 1, 3);
-            if (_bannerSlotNum != null) _bannerSlotNum.text = slot.ToString();
-            if (_bannerMedallionBg != null) _bannerMedallionBg.color = SlotColors[slot - 1];
-            if (_bannerNameText != null) _bannerNameText.text = _config.GetSlotName(slot);
-            if (_bannerSubText != null)
+            ApplyD12Visual(_mainMenuDiceImage, _mainMenuDiceNumber, slot);
+        }
+
+        private void ApplyD12Visual(Image img, TextMeshProUGUI? numberText, int slot)
+        {
+            int idx = Mathf.Clamp(slot, 1, 3);
+            if (_nativeD12NumberedSprites[idx] != null)
             {
-                string mode = SaveSlotService.IsModdedIsolated()
-                    ? SaveSlotsI18n.T("profile_modded")
-                    : SaveSlotsI18n.T("profile_vanilla");
-                _bannerSubText.text = $"{SaveSlotsI18n.T("banner_switch_hint")}  ·  {mode}";
+                img.sprite = _nativeD12NumberedSprites[idx];
+                img.color = Color.white;
+                if (numberText != null) numberText.gameObject.SetActive(false);
+            }
+            else if (_nativeD12Sprite != null)
+            {
+                img.sprite = _nativeD12Sprite;
+                img.color = Color.white;
+                if (numberText != null)
+                {
+                    numberText.gameObject.SetActive(true);
+                    numberText.text = idx.ToString();
+                }
+            }
+            else
+            {
+                img.sprite = CreateFallbackD12Sprite(96, Hex("#B98BB8"), InkDark);
+                img.color = Color.white;
+                if (numberText != null)
+                {
+                    numberText.gameObject.SetActive(true);
+                    numberText.text = idx.ToString();
+                }
             }
         }
 
@@ -239,7 +314,7 @@ namespace SaveSlots
 
             _canvas = go.GetComponent<Canvas>();
             _canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            _canvas.sortingOrder = 490; // Below ModMenu (520) so ModMenu can sit cleanly above it
+            _canvas.sortingOrder = 490;
 
             var scaler = go.GetComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
@@ -247,93 +322,48 @@ namespace SaveSlots
             scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
             scaler.matchWidthOrHeight = 0.5f;
 
-            BuildTopLeftBanner(go.transform);
+            BuildMainMenuD12Button(go.transform);
             BuildModal(go.transform);
         }
 
-        private void BuildTopLeftBanner(Transform parent)
+        private void BuildMainMenuD12Button(Transform parent)
         {
-            // Slay-the-Spire-style profile plate in top-left corner, DICEOMANCER tangerine-ink parchment look
-            var cardImg = CreateImage("ProfileBanner", parent, _orangeCardSprite, Color.white, Image.Type.Sliced);
-            var rt = cardImg.rectTransform;
+            // Single clean native D12 icon in the top-left corner of Main Menu (no extra box or text banner)
+            var iconImg = CreateImage("MainMenuD12Icon", parent, _nativeD12Sprite, Color.white, Image.Type.Simple);
+            iconImg.preserveAspect = true;
+
+            var rt = iconImg.rectTransform;
             rt.anchorMin = new Vector2(0f, 1f);
             rt.anchorMax = new Vector2(0f, 1f);
-            rt.pivot = new Vector2(0f, 1f);
-            rt.anchoredPosition = new Vector2(28f, -26f);
-            rt.sizeDelta = new Vector2(316f, 82f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.sizeDelta = new Vector2(88f, 88f);
+            rt.anchoredPosition = new Vector2(68f, -66f);
 
-            var btn = cardImg.gameObject.AddComponent<Button>();
-            btn.targetGraphic = cardImg;
+            var btn = iconImg.gameObject.AddComponent<Button>();
+            btn.targetGraphic = iconImg;
             btn.transition = Selectable.Transition.ColorTint;
             btn.colors = new ColorBlock
             {
                 normalColor = Color.white,
-                highlightedColor = Hex("#FFF6DF"),
-                selectedColor = Hex("#FFF6DF"),
-                pressedColor = Hex("#EADBB8"),
+                highlightedColor = new Color(1f, 0.96f, 0.88f, 1f),
+                selectedColor = new Color(1f, 0.96f, 0.88f, 1f),
+                pressedColor = new Color(0.86f, 0.80f, 0.72f, 1f),
                 colorMultiplier = 1f,
                 fadeDuration = 0.08f
             };
             btn.onClick.AddListener(OpenModal);
+            iconImg.gameObject.AddComponent<IconHoverScale>();
 
-            var hlg = cardImg.gameObject.AddComponent<HorizontalLayoutGroup>();
-            hlg.padding = new RectOffset(14, 14, 11, 11);
-            hlg.spacing = 12f;
-            hlg.childAlignment = TextAnchor.MiddleLeft;
-            hlg.childControlWidth = true;
-            hlg.childControlHeight = true;
-            hlg.childForceExpandWidth = false;
-            hlg.childForceExpandHeight = false;
+            var numTxt = CreateText("SlotNum", iconImg.transform, "1", 34f, CreamText, TextAlignmentOptions.Center, FontStyles.Bold);
+            numTxt.outlineWidth = 0.28f;
+            numTxt.outlineColor = InkDark;
+            Stretch(numTxt.rectTransform, 0, 2, 0, 0);
 
-            // Hex-die slot medallion
-            _bannerMedallionBg = CreateImage("SlotMedallion", cardImg.transform, _hexSprite, SlotColors[0], Image.Type.Simple);
-            var medLe = _bannerMedallionBg.gameObject.AddComponent<LayoutElement>();
-            medLe.minWidth = 52f;
-            medLe.preferredWidth = 52f;
-            medLe.minHeight = 52f;
-            medLe.preferredHeight = 52f;
-            medLe.flexibleHeight = 0f;
+            _mainMenuIconObj = iconImg.gameObject;
+            _mainMenuDiceImage = iconImg;
+            _mainMenuDiceNumber = numTxt;
 
-            _bannerSlotNum = CreateText("SlotNum", _bannerMedallionBg.transform, "1", 26f, CreamText, TextAlignmentOptions.Center, FontStyles.Bold);
-            Stretch(_bannerSlotNum.rectTransform);
-
-            // Text stack
-            var col = CreateRect("TextCol", cardImg.transform);
-            var colLe = col.gameObject.AddComponent<LayoutElement>();
-            colLe.flexibleWidth = 1f;
-            colLe.minHeight = 56f;
-            colLe.flexibleHeight = 0f;
-            var vlg = col.gameObject.AddComponent<VerticalLayoutGroup>();
-            vlg.spacing = 2f;
-            vlg.childAlignment = TextAnchor.MiddleLeft;
-            vlg.childControlWidth = true;
-            vlg.childControlHeight = true;
-            vlg.childForceExpandWidth = true;
-            vlg.childForceExpandHeight = false;
-
-            _bannerNameText = CreateText("SlotName", col, "存档 1", 23f, InkDark, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
-            var nameLe = _bannerNameText.gameObject.AddComponent<LayoutElement>();
-            nameLe.minHeight = 30f;
-            nameLe.flexibleHeight = 0f;
-
-            _bannerSubText = CreateText("SlotSub", col, "切换存档 · 模组档", 14f, InkMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Normal);
-            var subLe = _bannerSubText.gameObject.AddComponent<LayoutElement>();
-            subLe.minHeight = 20f;
-            subLe.flexibleHeight = 0f;
-
-            // Right chevron indicator (clean procedural downward triangle inside orange pill)
-            var arrowPill = CreateImage("ChevronPill", cardImg.transform, _pillSprite, TangerineBanner, Image.Type.Sliced);
-            var arrowLe = arrowPill.gameObject.AddComponent<LayoutElement>();
-            arrowLe.minWidth = 30f;
-            arrowLe.preferredWidth = 30f;
-            arrowLe.minHeight = 30f;
-            arrowLe.preferredHeight = 30f;
-            arrowLe.flexibleHeight = 0f;
-            var arrowIcon = CreateImage("Arrow", arrowPill.transform, CreateDownTriangleSprite(28, CreamText), Color.white, Image.Type.Simple);
-            arrowIcon.preserveAspect = true;
-            Stretch(arrowIcon.rectTransform, 6, 7, 6, 7);
-
-            _bannerObj = cardImg.gameObject;
+            RefreshMainMenuDiceIcon();
         }
 
         private void BuildModal(Transform parent)
@@ -349,31 +379,31 @@ namespace SaveSlots
             scrimBtn.transition = Selectable.Transition.None;
             scrimBtn.onClick.AddListener(CloseModal);
 
-            // Centered parchment board
+            // Centered parchment board — compact height with zero extra footer clutter (900 x 520)
             var board = CreateImage("Board", root, _panelSprite, Color.white, Image.Type.Sliced);
             var brt = board.rectTransform;
             brt.anchorMin = new Vector2(0.5f, 0.5f);
             brt.anchorMax = new Vector2(0.5f, 0.5f);
             brt.pivot = new Vector2(0.5f, 0.5f);
-            brt.sizeDelta = new Vector2(980f, 650f);
+            brt.sizeDelta = new Vector2(900f, 520f);
 
             var vlg = board.gameObject.AddComponent<VerticalLayoutGroup>();
-            vlg.padding = new RectOffset(6, 6, 4, 10);
+            vlg.padding = new RectOffset(6, 6, 4, 12);
             vlg.spacing = 0f;
             vlg.childControlWidth = true;
             vlg.childControlHeight = true;
             vlg.childForceExpandWidth = true;
             vlg.childForceExpandHeight = false;
 
-            // Vivid Tangerine-Orange Header Ribbon (mirroring DICEOMANCER's Settings title banner!)
+            // Header Ribbon
             var header = CreateImage("Header", board.transform, _bannerHeaderSprite, Color.white, Image.Type.Sliced);
             var hLe = header.gameObject.AddComponent<LayoutElement>();
-            hLe.minHeight = 76f;
-            hLe.preferredHeight = 76f;
+            hLe.minHeight = 72f;
+            hLe.preferredHeight = 72f;
             hLe.flexibleHeight = 0f;
 
             var hhlg = header.gameObject.AddComponent<HorizontalLayoutGroup>();
-            hhlg.padding = new RectOffset(24, 18, 12, 14);
+            hhlg.padding = new RectOffset(24, 22, 12, 14);
             hhlg.spacing = 12f;
             hhlg.childAlignment = TextAnchor.MiddleLeft;
             hhlg.childControlWidth = true;
@@ -381,45 +411,28 @@ namespace SaveSlots
             hhlg.childForceExpandWidth = false;
             hhlg.childForceExpandHeight = false;
 
-            var title = CreateText("Title", header.transform, SaveSlotsI18n.T("modal_title"), 31f, CreamText, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            var title = CreateText("Title", header.transform, SaveSlotsI18n.T("modal_title"), 30f, CreamText, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
             var tLe = title.gameObject.AddComponent<LayoutElement>();
             tLe.flexibleWidth = 1f;
-            tLe.minHeight = 44f;
+            tLe.minHeight = 40f;
             tLe.flexibleHeight = 0f;
 
             CreateButton("BtnClose", header.transform, SaveSlotsI18n.T("btn_close"),
-                InkDark, Hex("#46352C"), Hex("#201713"), CreamText, 18f, CloseModal, 96f, 42f);
+                InkDark, Hex("#46352C"), Hex("#201713"), CreamText, 17f, CloseModal, 92f, 40f);
 
-            // Slots Container
+            // 3 Slots Container
             var body = CreateRect("SlotsContainer", board.transform);
             var bodyLe = body.gameObject.AddComponent<LayoutElement>();
             bodyLe.flexibleHeight = 1f;
-            bodyLe.minHeight = 420f;
             var bvlg = body.gameObject.AddComponent<VerticalLayoutGroup>();
-            bvlg.padding = new RectOffset(24, 24, 20, 14);
-            bvlg.spacing = 16f;
+            bvlg.padding = new RectOffset(22, 22, 18, 12);
+            bvlg.spacing = 14f;
+            bvlg.childAlignment = TextAnchor.MiddleCenter;
             bvlg.childControlWidth = true;
             bvlg.childControlHeight = true;
             bvlg.childForceExpandWidth = true;
             bvlg.childForceExpandHeight = false;
             _slotsContainer = body;
-
-            // Footer
-            var footerWrap = CreateRect("FooterWrap", board.transform);
-            var fLe = footerWrap.gameObject.AddComponent<LayoutElement>();
-            fLe.minHeight = 52f;
-            fLe.preferredHeight = 52f;
-            fLe.flexibleHeight = 0f;
-            var fhlg = footerWrap.gameObject.AddComponent<HorizontalLayoutGroup>();
-            fhlg.padding = new RectOffset(24, 24, 2, 6);
-            fhlg.childControlWidth = true;
-            fhlg.childControlHeight = true;
-            fhlg.childForceExpandWidth = true;
-            fhlg.childForceExpandHeight = true;
-
-            var footerCard = CreateImage("FooterCard", footerWrap, _cardSprite, ParchmentSubtle, Image.Type.Sliced);
-            _footerText = CreateText("FooterText", footerCard.transform, SaveSlotsI18n.T("footer_note"), 15f, InkMedium, TextAlignmentOptions.MidlineLeft, FontStyles.Normal);
-            Stretch(_footerText.rectTransform, 16, 2, 16, 2);
 
             _modalRoot.SetActive(false);
         }
@@ -442,6 +455,8 @@ namespace SaveSlots
         private void BuildSingleSlotCard(SlotSnapshot snap)
         {
             int slotIndex = snap.SlotIndex;
+            bool isEmpty = !snap.HasCareerProgress;
+
             var cardImg = CreateImage(
                 $"SlotCard_{slotIndex}",
                 _slotsContainer!,
@@ -450,35 +465,41 @@ namespace SaveSlots
                 Image.Type.Sliced);
 
             var le = cardImg.gameObject.AddComponent<LayoutElement>();
-            le.minHeight = 136f;
-            le.preferredHeight = 136f;
+            le.minHeight = 124f;
+            le.preferredHeight = 124f;
             le.flexibleHeight = 0f;
 
             var hlg = cardImg.gameObject.AddComponent<HorizontalLayoutGroup>();
-            hlg.padding = new RectOffset(18, 18, 16, 16);
-            hlg.spacing = 16f;
+            hlg.padding = new RectOffset(20, 20, 16, 16);
+            hlg.spacing = 18f;
             hlg.childAlignment = TextAnchor.MiddleLeft;
             hlg.childControlWidth = true;
             hlg.childControlHeight = true;
             hlg.childForceExpandWidth = false;
             hlg.childForceExpandHeight = false;
 
-            // Left: Slot hex-die emblem
-            var med = CreateImage("Medallion", cardImg.transform, _hexSprite, SlotColors[slotIndex - 1], Image.Type.Simple);
-            var medLe = med.gameObject.AddComponent<LayoutElement>();
-            medLe.minWidth = 72f;
-            medLe.preferredWidth = 72f;
-            medLe.minHeight = 72f;
-            medLe.preferredHeight = 72f;
-            medLe.flexibleHeight = 0f;
-            var numTxt = CreateText("Num", med.transform, slotIndex.ToString(), 34f, CreamText, TextAlignmentOptions.Center, FontStyles.Bold);
-            Stretch(numTxt.rectTransform);
+            // Left: Native DICEOMANCER D12 icon with slot number (1 / 2 / 3)
+            var d12Img = CreateImage("D12Icon", cardImg.transform, _nativeD12Sprite, Color.white, Image.Type.Simple);
+            d12Img.preserveAspect = true;
+            var d12Le = d12Img.gameObject.AddComponent<LayoutElement>();
+            d12Le.minWidth = 74f;
+            d12Le.preferredWidth = 74f;
+            d12Le.minHeight = 74f;
+            d12Le.preferredHeight = 74f;
+            d12Le.flexibleHeight = 0f;
 
-            // Middle: Name + Badges + Metadata
+            var d12Num = CreateText("Num", d12Img.transform, slotIndex.ToString(), 30f, CreamText, TextAlignmentOptions.Center, FontStyles.Bold);
+            d12Num.outlineWidth = 0.28f;
+            d12Num.outlineColor = InkDark;
+            Stretch(d12Num.rectTransform, 0, 2, 0, 0);
+            ApplyD12Visual(d12Img, d12Num, slotIndex);
+
+            // Middle: Slot Name (+ ONLY "空存档" badge when empty; concise last-played line when non-empty)
             var mid = CreateRect("MidCol", cardImg.transform);
             var midLe = mid.gameObject.AddComponent<LayoutElement>();
             midLe.flexibleWidth = 1f;
-            midLe.minHeight = 96f;
+            midLe.minHeight = 84f;
+            midLe.preferredHeight = 84f;
             midLe.flexibleHeight = 0f;
 
             var midVlg = mid.gameObject.AddComponent<VerticalLayoutGroup>();
@@ -489,14 +510,13 @@ namespace SaveSlots
             midVlg.childForceExpandWidth = true;
             midVlg.childForceExpandHeight = false;
 
-            // Row 1: Name (or rename input) + status badges
             var nameRow = CreateRect("NameRow", mid);
             var nrLe = nameRow.gameObject.AddComponent<LayoutElement>();
-            nrLe.minHeight = 40f;
-            nrLe.preferredHeight = 40f;
+            nrLe.minHeight = 38f;
+            nrLe.preferredHeight = 38f;
             nrLe.flexibleHeight = 0f;
             var nrHlg = nameRow.gameObject.AddComponent<HorizontalLayoutGroup>();
-            nrHlg.spacing = 8f;
+            nrHlg.spacing = 10f;
             nrHlg.childAlignment = TextAnchor.MiddleLeft;
             nrHlg.childControlWidth = true;
             nrHlg.childControlHeight = true;
@@ -505,7 +525,7 @@ namespace SaveSlots
 
             if (_renamingSlot == slotIndex)
             {
-                var input = CreateInputField("RenameInput", nameRow, snap.Name, 20f, 38f, 240f);
+                var input = CreateInputField("RenameInput", nameRow, snap.Name, 19f, 38f, 250f);
                 input.text = snap.Name;
                 CreateButton("BtnSaveName", nameRow, SaveSlotsI18n.T("btn_save_name"),
                     SageGreen, SageHover, SageGreen, CreamText, 16f, () =>
@@ -514,83 +534,83 @@ namespace SaveSlots
                         _config.Save();
                         _renamingSlot = -1;
                         RefreshAll();
-                    }, 76f, 36f);
+                    }, 76f, 38f);
             }
             else
             {
                 var nameTxt = CreateText("SlotTitle", nameRow, snap.Name, 25f, InkDark, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+                var nameCsf = nameTxt.gameObject.AddComponent<ContentSizeFitter>();
+                nameCsf.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+                nameCsf.verticalFit = ContentSizeFitter.FitMode.Unconstrained;
                 var ntLe = nameTxt.gameObject.AddComponent<LayoutElement>();
                 ntLe.minHeight = 36f;
-                ntLe.preferredWidth = Mathf.Clamp(snap.Name.Length * 22f + 26f, 96f, 240f);
+                ntLe.preferredHeight = 36f;
                 ntLe.flexibleHeight = 0f;
 
-                if (snap.IsActive)
-                    CreateBadge(nameRow, SaveSlotsI18n.T("badge_active"), SageGreen, CreamText);
-
-                if (snap.HasActiveRun)
-                    CreateBadge(nameRow, SaveSlotsI18n.T("badge_in_run"), TangerineBanner, CreamText);
-                else if (snap.HasCareerProgress)
-                    CreateBadge(nameRow, SaveSlotsI18n.T("badge_progress"), TealPill, CreamText);
-                else
+                // Keep ONLY the "空存档" badge when empty — zero extra tags!
+                if (isEmpty)
+                {
                     CreateBadge(nameRow, SaveSlotsI18n.T("badge_empty"), InkMuted, CreamText);
-
-                CreateBadge(
-                    nameRow,
-                    snap.IsModdedIsolated ? SaveSlotsI18n.T("profile_modded") : SaveSlotsI18n.T("profile_vanilla"),
-                    InkMedium,
-                    CreamText);
+                }
             }
 
-            // Row 2: Metadata summary
-            string metaStr = snap.HasCareerProgress
-                ? SaveSlotsI18n.T("slot_meta_progress", snap.LastPlayedText, snap.UnlockedCards, snap.UnlockedRelics)
-                : SaveSlotsI18n.T("slot_meta_empty");
-            var metaTxt = CreateText("MetaText", mid, metaStr, 15f, InkMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Normal);
-            var mLe = metaTxt.gameObject.AddComponent<LayoutElement>();
-            mLe.minHeight = 26f;
-            mLe.flexibleHeight = 0f;
+            // Show concise last-played/progress info ONLY when non-empty (zero filler text for empty slots!)
+            if (!isEmpty)
+            {
+                string metaStr = SaveSlotsI18n.T("slot_meta_progress", snap.LastPlayedText, snap.UnlockedCards, snap.UnlockedRelics);
+                var metaTxt = CreateText("MetaText", mid, metaStr, 15f, InkMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Normal);
+                var mLe = metaTxt.gameObject.AddComponent<LayoutElement>();
+                mLe.minHeight = 24f;
+                mLe.preferredHeight = 24f;
+                mLe.flexibleHeight = 0f;
+            }
 
-            // Right: Action buttons column
+            // Right: Strictly pixel-aligned action buttons column (224px wide: top 224x40, bottom 108+8+108 = 224x36)
             var right = CreateRect("Actions", cardImg.transform);
             var rLe = right.gameObject.AddComponent<LayoutElement>();
             rLe.minWidth = 224f;
             rLe.preferredWidth = 224f;
-            rLe.minHeight = 96f;
+            rLe.flexibleWidth = 0f;
+            rLe.minHeight = 84f;
+            rLe.preferredHeight = 84f;
             rLe.flexibleHeight = 0f;
 
             var rVlg = right.gameObject.AddComponent<VerticalLayoutGroup>();
             rVlg.spacing = 8f;
-            rVlg.childAlignment = TextAnchor.MiddleRight;
+            rVlg.childAlignment = TextAnchor.MiddleCenter;
             rVlg.childControlWidth = true;
             rVlg.childControlHeight = true;
             rVlg.childForceExpandWidth = true;
             rVlg.childForceExpandHeight = false;
 
-            // Primary Switch / Active button
             if (snap.IsActive)
             {
-                CreateButton("BtnActive", right, SaveSlotsI18n.T("btn_active"),
-                    SageGreen, SageGreen, SageGreen, CreamText, 18f, () => { }, 220f, 42f);
+                var activeBtn = CreateButton("BtnActive", right, SaveSlotsI18n.T("btn_active"),
+                    SageGreen, SageGreen, SageGreen, CreamText, 17f, () => { }, 224f, 40f);
+                activeBtn.interactable = true;
             }
             else
             {
                 CreateButton("BtnSwitch", right, SaveSlotsI18n.T("btn_switch"),
-                    TangerineBanner, TangerineHover, TangerinePressed, CreamText, 18f, () =>
+                    TangerineBanner, TangerineHover, TangerinePressed, CreamText, 17f, () =>
                     {
                         SaveSlotService.SwitchSlot(slotIndex, _currentMainMenu);
-                        ShowToast(SaveSlotsI18n.T("switched_toast", _config.GetSlotName(slotIndex), slotIndex));
                         RefreshAll();
-                    }, 220f, 42f);
+                    }, 224f, 40f);
             }
 
-            // Secondary row: Rename + Clear
             var subRow = CreateRect("SubActions", right);
             var srLe = subRow.gameObject.AddComponent<LayoutElement>();
+            srLe.minWidth = 224f;
+            srLe.preferredWidth = 224f;
+            srLe.flexibleWidth = 0f;
             srLe.minHeight = 36f;
             srLe.preferredHeight = 36f;
             srLe.flexibleHeight = 0f;
+
             var srHlg = subRow.gameObject.AddComponent<HorizontalLayoutGroup>();
             srHlg.spacing = 8f;
+            srHlg.childAlignment = TextAnchor.MiddleCenter;
             srHlg.childControlWidth = true;
             srHlg.childControlHeight = true;
             srHlg.childForceExpandWidth = true;
@@ -601,58 +621,320 @@ namespace SaveSlots
                 {
                     _renamingSlot = (_renamingSlot == slotIndex) ? -1 : slotIndex;
                     RebuildSlotCards();
-                }, -1f, 36f);
+                }, 108f, 36f);
 
-            bool confirming = _confirmDeleteSlot == slotIndex;
-            CreateButton(
-                "BtnClear",
-                subRow,
-                confirming ? SaveSlotsI18n.T("btn_clear_confirm") : SaveSlotsI18n.T("btn_clear"),
-                confirming ? CrimsonBtn : NeutralBtn,
-                confirming ? CrimsonHover : Hex("#E8C4BE"),
+            var delBtn = CreateButton("BtnDelete", subRow, SaveSlotsI18n.T("btn_delete"),
+                isEmpty ? ParchmentSubtle : NeutralBtn,
+                isEmpty ? ParchmentSubtle : Hex("#F2C9C2"),
                 CrimsonBtn,
-                confirming ? CreamText : CrimsonBtn,
+                isEmpty ? InkMuted : CrimsonBtn,
                 15f,
                 () =>
                 {
-                    if (_confirmDeleteSlot == slotIndex)
+                    if (!isEmpty) OpenDeleteConfirm(slotIndex);
+                },
+                108f,
+                36f);
+            delBtn.interactable = !isEmpty;
+        }
+
+        /// <summary>
+        /// Clones DICEOMANCER's native "Reset Tutorial / Abandon Run" confirmation modal directly from MainMenu
+        /// so deleting a save slot opens a separate window identical in style to the game's own confirmation dialog.
+        /// </summary>
+        private void EnsureConfirmDialogBuilt()
+        {
+            if (_confirmDialogObj != null || _canvas == null) return;
+
+            if (TryCloneNativeConfirmDialog(_canvas.transform))
+            {
+                return;
+            }
+
+            // Fallback: clean storybook confirmation modal matching DICEOMANCER's native dialog
+            BuildFallbackConfirmDialog(_canvas.transform);
+        }
+
+        private bool TryCloneNativeConfirmDialog(Transform canvasParent)
+        {
+            if (_currentMainMenu == null) return false;
+            try
+            {
+                var abandonPanel = AbandonPanelField?.GetValue(_currentMainMenu) as AbandonRunPanel;
+                var templateComp = (Component?)abandonPanel ?? (NewGamePanelField?.GetValue(_currentMainMenu) as Component);
+                if (templateComp == null) return false;
+
+                var templateGo = templateComp.gameObject;
+                var origConfirmBtn = abandonPanel != null ? AbandonConfirmBtnField?.GetValue(abandonPanel) as Button : null;
+                var origText = abandonPanel != null ? AbandonTextField?.GetValue(abandonPanel) as TextMeshProUGUI : null;
+
+                string? confirmPath = origConfirmBtn != null ? GetRelativePath(templateGo.transform, origConfirmBtn.transform) : null;
+                string? textPath = origText != null ? GetRelativePath(templateGo.transform, origText.transform) : null;
+
+                // Wrap cloned native panel inside a full-screen dim scrim so it pops cleanly above the SaveSlots modal
+                var wrapper = CreateRect("SaveSlots_NativeDeleteConfirmWrap", canvasParent);
+                Stretch(wrapper);
+                var scrim = CreateImage("ConfirmScrim", wrapper, null, new Color(0.06f, 0.05f, 0.06f, 0.56f), Image.Type.Simple);
+                Stretch(scrim.rectTransform);
+                var scrimBtn = scrim.gameObject.AddComponent<Button>();
+                scrimBtn.transition = Selectable.Transition.None;
+                scrimBtn.onClick.AddListener(CloseDeleteConfirm);
+
+                var clone = Instantiate(templateGo, wrapper);
+                clone.name = "SaveSlots_NativeDeleteConfirm";
+                clone.SetActive(true);
+
+                // Strip native StartNewGamePanel / AbandonRunPanel scripts & localization updaters
+                foreach (var comp in clone.GetComponentsInChildren<Component>(true))
+                {
+                    if (comp == null) continue;
+                    var t = comp.GetType();
+                    if (typeof(StartNewGamePanel).IsAssignableFrom(t) ||
+                        t.Name.IndexOf("Localize", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
-                        _confirmDeleteSlot = -1;
-                        SaveSlotService.ClearSlot(slotIndex, _currentMainMenu);
-                        ShowToast(SaveSlotsI18n.T("cleared_toast", slotIndex));
-                        RefreshAll();
+                        DestroyImmediate(comp);
+                    }
+                }
+
+                // Center cloned dialog cleanly on screen
+                if (clone.transform is RectTransform crt)
+                {
+                    crt.localScale = Vector3.one;
+                    crt.anchorMin = Vector2.zero;
+                    crt.anchorMax = Vector2.one;
+                    crt.offsetMin = Vector2.zero;
+                    crt.offsetMax = Vector2.zero;
+
+                    // Center inner paper card child if it had an off-center MainMenu offset
+                    for (int i = 0; i < crt.childCount; i++)
+                    {
+                        if (crt.GetChild(i) is RectTransform childRt)
+                        {
+                            childRt.anchorMin = new Vector2(0.5f, 0.5f);
+                            childRt.anchorMax = new Vector2(0.5f, 0.5f);
+                            childRt.pivot = new Vector2(0.5f, 0.5f);
+                            childRt.anchoredPosition = Vector2.zero;
+                        }
+                    }
+                }
+
+                // Make clone root image transparent/non-blocking if it had its own backdrop
+                var cloneRootImg = clone.GetComponent<Image>();
+                if (cloneRootImg != null)
+                {
+                    cloneRootImg.color = Color.clear;
+                    cloneRootImg.raycastTarget = false;
+                }
+
+                // Locate cloned text
+                TextMeshProUGUI? clonedText = null;
+                if (!string.IsNullOrEmpty(textPath))
+                {
+                    var tr = clone.transform.Find(textPath);
+                    if (tr != null) clonedText = tr.GetComponent<TextMeshProUGUI>();
+                }
+                if (clonedText == null)
+                {
+                    clonedText = clone.GetComponentsInChildren<TextMeshProUGUI>(true)
+                        .FirstOrDefault(t => t.GetComponentInParent<Button>() == null);
+                }
+
+                // Locate cloned confirm button
+                Button? clonedConfirm = null;
+                if (!string.IsNullOrEmpty(confirmPath))
+                {
+                    var tr = clone.transform.Find(confirmPath);
+                    if (tr != null) clonedConfirm = tr.GetComponent<Button>();
+                }
+
+                var allButtons = clone.GetComponentsInChildren<Button>(true);
+                if (clonedConfirm == null && allButtons.Length > 0)
+                {
+                    clonedConfirm = allButtons.FirstOrDefault(b =>
+                        b.name.IndexOf("confirm", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        b.name.IndexOf("yes", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        b.name.IndexOf("ok", StringComparison.OrdinalIgnoreCase) >= 0) ?? allButtons[0];
+                }
+
+                if (clonedConfirm == null || clonedText == null)
+                {
+                    Destroy(wrapper.gameObject);
+                    return false;
+                }
+
+                // Rewire all buttons cleanly (Confirm -> ExecutePendingDelete, any other button -> CloseDeleteConfirm)
+                foreach (var btn in allButtons)
+                {
+                    btn.onClick = new Button.ButtonClickedEvent();
+                    btn.interactable = true;
+                    if (btn == clonedConfirm)
+                    {
+                        btn.onClick.AddListener(ExecutePendingDelete);
                     }
                     else
                     {
-                        _confirmDeleteSlot = slotIndex;
-                        _confirmDeleteExpire = Time.unscaledTime + 4.0f;
-                        RebuildSlotCards();
+                        btn.onClick.AddListener(CloseDeleteConfirm);
                     }
-                },
-                -1f,
-                36f);
+                }
+
+                wrapper.gameObject.SetActive(false);
+                _confirmDialogObj = wrapper.gameObject;
+                _confirmDialogText = clonedText;
+                _confirmDialogConfirmBtn = clonedConfirm;
+
+                _ctx.Log.Info($"Cloned native MainMenu '{templateGo.name}' for SaveSlots delete confirmation.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _ctx.Log.Warn($"Could not clone native AbandonRunPanel ({ex.Message}); using parchment confirmation dialog.");
+                return false;
+            }
         }
 
-        private void ShowToast(string msg)
+        private void BuildFallbackConfirmDialog(Transform parent)
         {
-            _toastText = msg;
-            _toastExpire = Time.unscaledTime + 4.5f;
-            UpdateFooterText();
+            var root = CreateRect("SaveSlots_FallbackDeleteConfirm", parent);
+            Stretch(root);
+
+            var scrim = CreateImage("Scrim", root, null, new Color(0.06f, 0.05f, 0.06f, 0.74f), Image.Type.Simple);
+            Stretch(scrim.rectTransform);
+            var scrimBtn = scrim.gameObject.AddComponent<Button>();
+            scrimBtn.transition = Selectable.Transition.None;
+            scrimBtn.onClick.AddListener(CloseDeleteConfirm);
+
+            var card = CreateImage("ConfirmCard", root, _orangeCardSprite, Color.white, Image.Type.Sliced);
+            var rt = card.rectTransform;
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.sizeDelta = new Vector2(540f, 240f);
+
+            var vlg = card.gameObject.AddComponent<VerticalLayoutGroup>();
+            vlg.padding = new RectOffset(28, 28, 28, 24);
+            vlg.spacing = 22f;
+            vlg.childAlignment = TextAnchor.MiddleCenter;
+            vlg.childControlWidth = true;
+            vlg.childControlHeight = true;
+            vlg.childForceExpandWidth = true;
+            vlg.childForceExpandHeight = false;
+
+            var msg = CreateText("PromptText", card.transform, "", 22f, InkDark, TextAlignmentOptions.Center, FontStyles.Bold);
+            msg.textWrappingMode = TextWrappingModes.Normal;
+            var msgLe = msg.gameObject.AddComponent<LayoutElement>();
+            msgLe.flexibleHeight = 1f;
+            msgLe.minHeight = 96f;
+
+            var btnRow = CreateRect("BtnRow", card.transform);
+            var brLe = btnRow.gameObject.AddComponent<LayoutElement>();
+            brLe.minHeight = 46f;
+            brLe.preferredHeight = 46f;
+            brLe.flexibleHeight = 0f;
+            var brHlg = btnRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+            brHlg.spacing = 24f;
+            brHlg.childAlignment = TextAnchor.MiddleCenter;
+            brHlg.childControlWidth = true;
+            brHlg.childControlHeight = true;
+            brHlg.childForceExpandWidth = false;
+            brHlg.childForceExpandHeight = true;
+
+            CreateButton("BtnCancel", btnRow, SaveSlotsI18n.T("btn_cancel"),
+                NeutralBtn, NeutralHover, ParchmentSubtle, InkDark, 18f, CloseDeleteConfirm, 160f, 46f);
+
+            _confirmDialogConfirmBtn = CreateButton("BtnConfirm", btnRow, SaveSlotsI18n.T("btn_confirm"),
+                CrimsonBtn, CrimsonHover, CrimsonBtn, CreamText, 18f, ExecutePendingDelete, 160f, 46f);
+
+            _confirmDialogObj = root.gameObject;
+            _confirmDialogText = msg;
+            _confirmDialogObj.SetActive(false);
         }
 
-        private void UpdateFooterText()
+        private void DiscoverNativeD12Sprites()
         {
-            if (_footerText == null) return;
-            if (_toastText != null)
+            if (_nativeD12Sprite != null) return;
+
+            try
             {
-                _footerText.text = _toastText;
-                _footerText.color = TangerinePressed;
+                // 1. Primary: DICEOMANCER's native QuickDicePlayer_Default AssetRefSo
+                var quickDiceRef = Resources.Load<AssetRefSo>("ScriptableObjects/AssetRef/QuickDiceSprite/QuickDicePlayer_Default");
+                if (quickDiceRef != null && quickDiceRef.SpriteDict != null)
+                {
+                    foreach (var kv in quickDiceRef.SpriteDict)
+                    {
+                        if (kv.Value == null) continue;
+                        var key = kv.Key ?? "";
+                        if (key.IndexOf("D12", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            if (key.EndsWith("_1") || key.Equals("D12_1", StringComparison.OrdinalIgnoreCase)) _nativeD12NumberedSprites[1] = kv.Value;
+                            else if (key.EndsWith("_2") || key.Equals("D12_2", StringComparison.OrdinalIgnoreCase)) _nativeD12NumberedSprites[2] = kv.Value;
+                            else if (key.EndsWith("_3") || key.Equals("D12_3", StringComparison.OrdinalIgnoreCase)) _nativeD12NumberedSprites[3] = kv.Value;
+                            else if (_nativeD12Sprite == null) _nativeD12Sprite = kv.Value;
+                        }
+                    }
+
+                    if (_nativeD12Sprite != null)
+                    {
+                        _ctx.Log.Info($"Loaded native D12 sprite from QuickDicePlayer_Default: '{_nativeD12Sprite.name}'.");
+                        return;
+                    }
+                }
+
+                // 2. Native DiceSkinSo ("ScriptableObjects/Dice/defaultDiceSkin") -> DiceType.D12.midDice
+                var skinSo = Resources.Load<DiceSkinSo>("ScriptableObjects/Dice/defaultDiceSkin");
+                if (skinSo != null && skinSo.allQuickDiceSkins != null)
+                {
+                    foreach (var q in skinSo.allQuickDiceSkins)
+                    {
+                        if (q.diceType == DiceType.D12 && q.midDice != null)
+                        {
+                            _nativeD12Sprite = q.midDice;
+                            _ctx.Log.Info($"Loaded native D12 sprite from defaultDiceSkin: '{_nativeD12Sprite.name}'.");
+                            return;
+                        }
+                    }
+                }
+
+                // 3. TheOneDiceSpriteForRelic / TheOneDiceSpriteForCard
+                foreach (var path in new[] { "ScriptableObjects/AssetRef/TheOneDiceSpriteForRelic", "ScriptableObjects/AssetRef/TheOneDiceSpriteForCard" })
+                {
+                    var oneDiceRef = Resources.Load<AssetRefSo>(path);
+                    if (oneDiceRef?.SpriteDict == null) continue;
+                    foreach (var kv in oneDiceRef.SpriteDict)
+                    {
+                        if (kv.Value != null && (kv.Key?.IndexOf("12", StringComparison.OrdinalIgnoreCase) ?? -1) >= 0)
+                        {
+                            _nativeD12Sprite = kv.Value;
+                            _ctx.Log.Info($"Loaded native D12 sprite from {path}: '{kv.Key}' -> '{_nativeD12Sprite.name}'.");
+                            return;
+                        }
+                    }
+                }
+
+                // 4. Scan already-loaded Sprite objects
+                var loaded = Resources.FindObjectsOfTypeAll<Sprite>()
+                    .FirstOrDefault(s => s != null && !string.IsNullOrEmpty(s.name) && s.name.IndexOf("d12", StringComparison.OrdinalIgnoreCase) >= 0);
+                if (loaded != null)
+                {
+                    _nativeD12Sprite = loaded;
+                    _ctx.Log.Info($"Found loaded native D12 sprite: '{loaded.name}'.");
+                }
             }
-            else
+            catch (Exception ex)
             {
-                _footerText.text = SaveSlotsI18n.T("footer_note");
-                _footerText.color = InkMedium;
+                _ctx.Log.Warn($"Native D12 sprite discovery error: {ex.Message}");
             }
+        }
+
+        private static string GetRelativePath(Transform root, Transform child)
+        {
+            var parts = new Stack<string>();
+            var cur = child;
+            while (cur != null && cur != root)
+            {
+                parts.Push(cur.name);
+                cur = cur.parent;
+            }
+            return string.Join("/", parts);
         }
 
         private void DiscoverFont(MainMenu? menu)
@@ -685,16 +967,13 @@ namespace SaveSlots
         private void EnsureSprites()
         {
             if (_panelSprite != null) return;
-            _panelSprite = CreateInkCardSprite(96, 18, 4.0f, ParchmentBg, InkDark, true);
-            _orangeCardSprite = CreateInkCardSprite(84, 15, 4.2f, ParchmentActive, TangerineBanner, true, InkDark);
-            _cardSprite = CreateInkCardSprite(72, 13, 2.6f, Color.white, InkDark, false);
+            _panelSprite = CreateInkCardSprite(96, 18, 4.0f, ParchmentBg, InkDark);
+            _orangeCardSprite = CreateInkCardSprite(84, 15, 4.2f, ParchmentActive, TangerineBanner, InkDark);
+            _cardSprite = CreateInkCardSprite(72, 13, 2.6f, Color.white, InkDark);
             _bannerHeaderSprite = CreateTopHeaderSprite(96, 16, TangerineBanner, Hex("#F7B866"), InkDark);
             _pillSprite = CreatePillSprite(64, 30, 2.0f, Color.white, InkDark);
-            _inputSprite = CreateInkCardSprite(64, 10, 2.4f, Hex("#FFFDF6"), InkMedium, false);
-            _hexSprite = CreateHexSprite(72, Color.white, InkDark);
+            _inputSprite = CreateInkCardSprite(64, 10, 2.4f, Hex("#FFFDF6"), InkMedium);
         }
-
-        // --- Lightweight self-contained UGUI + procedural sprite helpers ---
 
         private static RectTransform CreateRect(string name, Transform parent)
         {
@@ -751,15 +1030,16 @@ namespace SaveSlots
                 highlightedColor = hover,
                 selectedColor = hover,
                 pressedColor = pressed,
+                disabledColor = new Color(normal.r, normal.g, normal.b, 0.55f),
                 colorMultiplier = 1f,
                 fadeDuration = 0.08f
             };
             btn.onClick.AddListener(() => onClick());
             var le = img.gameObject.AddComponent<LayoutElement>();
-            if (width > 0) { le.minWidth = width; le.preferredWidth = width; }
+            if (width > 0) { le.minWidth = width; le.preferredWidth = width; le.flexibleWidth = 0f; }
             if (height > 0) { le.minHeight = height; le.preferredHeight = height; le.flexibleHeight = 0f; }
             var txt = CreateText("Label", img.transform, label, size, textCol, TextAlignmentOptions.Center, FontStyles.Bold);
-            Stretch(txt.rectTransform, 8, 2, 8, 2);
+            Stretch(txt.rectTransform, 6, 2, 6, 2);
             return btn;
         }
 
@@ -814,7 +1094,7 @@ namespace SaveSlots
 
         private static Color Hex(string hex) => ColorUtility.TryParseHtmlString(hex, out var c) ? c : Color.white;
 
-        private static Sprite CreateInkCardSprite(int size, int radius, float borderWidth, Color fill, Color border, bool doubleOutline, Color? outerInk = null)
+        private static Sprite CreateInkCardSprite(int size, int radius, float borderWidth, Color fill, Color border, Color? outerInk = null)
         {
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
             float half = (size - 1) * 0.5f;
@@ -903,49 +1183,29 @@ namespace SaveSlots
             return Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, new Vector4(sx, sy, sx, sy));
         }
 
-        private static Sprite CreateHexSprite(int size, Color fill, Color border)
+        private static Sprite CreateFallbackD12Sprite(int size, Color fill, Color border)
         {
+            // Decagon silhouette approximating a D12 outline if native asset wasn't loaded yet
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
             float c = (size - 1) * 0.5f;
-            float r = c - 3.5f;
+            float r = c - 4f;
             var pixels = new Color[size * size];
             for (int y = 0; y < size; y++)
             {
                 for (int x = 0; x < size; x++)
                 {
-                    float px = Mathf.Abs(x - c);
-                    float py = Mathf.Abs(y - c);
-                    float sd = Mathf.Max(px * 0.8660254f + py * 0.5f, py) - r * 0.8660254f;
+                    float px = x - c;
+                    float py = y - c;
+                    float ang = Mathf.Atan2(py, px);
+                    float sector = Mathf.PI * 2f / 10f;
+                    float a = Mathf.Repeat(ang + sector * 0.5f, sector) - sector * 0.5f;
+                    float dist = Mathf.Sqrt(px * px + py * py) * Mathf.Cos(a);
+                    float sd = dist - r * Mathf.Cos(sector * 0.5f);
                     if (sd > 1.0f) { pixels[y * size + x] = Color.clear; continue; }
                     float alpha = Mathf.Clamp01(0.6f - sd);
-                    Color col = -sd < 3.4f ? border : fill;
+                    Color col = -sd < 3.5f ? border : fill;
                     col.a *= alpha;
                     pixels[y * size + x] = col;
-                }
-            }
-            tex.SetPixels(pixels);
-            tex.Apply(false, false);
-            return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
-        }
-
-        private static Sprite CreateDownTriangleSprite(int size, Color color)
-        {
-            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
-            var pixels = new Color[size * size];
-            float pad = size * 0.14f;
-            float topY = size - pad;
-            float botY = pad;
-            float cx = (size - 1) * 0.5f;
-            for (int y = 0; y < size; y++)
-            {
-                float t = Mathf.InverseLerp(botY, topY, y);
-                float halfW = t * (size * 0.42f);
-                for (int x = 0; x < size; x++)
-                {
-                    if (y >= botY && y <= topY && Mathf.Abs(x - cx) <= halfW)
-                        pixels[y * size + x] = color;
-                    else
-                        pixels[y * size + x] = Color.clear;
                 }
             }
             tex.SetPixels(pixels);
